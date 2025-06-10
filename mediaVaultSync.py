@@ -16,12 +16,13 @@ from watchdog.observers import Observer # For file system monitoring
 from watchdog.events import FileSystemEventHandler # For handling file system events
 
 # --- Copyright Notice ---
-# Copyright (c) 2025|Ezekwe Somtochukwu Gideon. All Rights Reserved.
+# Copyright (c) 2025 | Ezekwe Somtochukwu Gideon. All Rights Reserved.
 # Unauthorized copying, distribution, or reverse engineering of this file,
 # via any medium, is strictly prohibited.
 
 # --- Configuration of File Path ---
 # Determine the base path for config and log files, crucial for packaged apps
+
 if getattr(sys, 'frozen', False):
     # Running in a PyInstaller bundle (e.g., as an .exe)
     APPLICATION_PATH = os.path.dirname(sys.executable)
@@ -306,7 +307,7 @@ def send_file_to_telegram(file_path, channel_id, username):
             logger.warning("💡 You can try running from a different network (VPN or hotspot).")
             return
         except requests.exceptions.RequestException as e:
-            logger.error(f"❌ Upload failed for {filename}: {e}")
+            logger.error(f"❌ Upload failed for {filename} (exception): {e}")
             return
 
     if response.status_code == 200:
@@ -629,12 +630,14 @@ agree to be bound by this EULA.
 
 
 class LoginWindow(ctk.CTkToplevel):
-    def __init__(self, master, on_login_success, default_font, large_font): 
+    # CORRECTED: Added small_font to the __init__ arguments
+    def __init__(self, master, on_login_success, default_font, large_font, small_font): 
         super().__init__(master)
         self.master = master
         self.on_login_success = on_login_success
         self.default_font = default_font # Store fonts
         self.large_font = large_font # Store fonts
+        self.small_font = small_font # Store small_font
 
         self.title("Login to File Monitor")
         self.geometry("700x450") 
@@ -646,7 +649,7 @@ class LoginWindow(ctk.CTkToplevel):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure((0, 1, 2, 3, 4, 5, 6), weight=1) # Added a row for the warning
 
-        self.header_label = ctk.CTkLabel(self, text="Welcome to the Media Vault Sync!", font=self.large_font)
+        self.header_label = ctk.CTkLabel(self, text="Welcome to the Media Team Automated Backup Process!", font=self.large_font)
         self.header_label.grid(row=0, column=0, pady=10)
 
         self.username_label = ctk.CTkLabel(self, text="👤 Enter your name:", font=self.default_font)
@@ -662,6 +665,7 @@ class LoginWindow(ctk.CTkToplevel):
         self.password_entry.bind("<Return>", self.check_password_event) # Bind Enter to login
 
         # --- Default Password Warning Label ---
+        # Using self.small_font now that it's correctly passed and stored
         self.default_password_warning = ctk.CTkLabel(self, text="", font=self.small_font, text_color="red")
         self.default_password_warning.grid(row=5, column=0, pady=(0, 10), padx=20, sticky="ew")
         self._check_and_display_default_password_warning()
@@ -1014,12 +1018,14 @@ class App(ctk.CTk):
                                          self.default_font, self.large_font)
         else:
             # If EULA accepted, proceed to login
-            self.login_window = LoginWindow(self, self.on_login_success, self.default_font, self.large_font)
+            # CORRECTED: Passing self.small_font to LoginWindow
+            self.login_window = LoginWindow(self, self.on_login_success, self.default_font, self.large_font, self.small_font)
 
 
     def on_eula_accepted_callback(self):
         # Callback when EULA is accepted, proceed to login
-        self.login_window = LoginWindow(self, self.on_login_success, self.default_font, self.large_font)
+        # CORRECTED: Passing self.small_font to LoginWindow
+        self.login_window = LoginWindow(self, self.on_login_success, self.default_font, self.large_font, self.small_font)
 
     def on_eula_declined_callback(self):
         # Callback when EULA is declined, close the app
