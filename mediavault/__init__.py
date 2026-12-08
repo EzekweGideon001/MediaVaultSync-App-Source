@@ -1,0 +1,1 @@
+"""MediaVaultSync application package."""

@@ -1,11 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from glob import glob
+
+from PyInstaller.utils.hooks import collect_data_files
 
 a = Analysis(
     ['mediaVaultSync.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=(
+        collect_data_files('qt_material')
+        + [('LICENSE.md', '.')]
+        + [(path, 'icons') for path in glob('icons/*.svg')]
+        + [('icons/main-icon.ico', 'icons')]
+    ),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -35,5 +43,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['icons\\mainIcon.ico'],
+    icon=['icons\\main-icon.ico'],
 )
