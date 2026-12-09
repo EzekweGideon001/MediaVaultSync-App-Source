@@ -129,10 +129,13 @@ class LoginDialog(QDialog):
         self.warning_label = QLabel(warning)
         self.warning_label.setObjectName("warningLabel")
         self.warning_label.setWordWrap(True)
+        self.warning_label.setVisible(bool(warning))
         layout.addWidget(self.warning_label)
 
         self.sign_in_button = QPushButton("Sign in")
         self.sign_in_button.setObjectName("primaryButton")
+        self.sign_in_button.setAutoDefault(False)
+        self.sign_in_button.setDefault(False)
         self.sign_in_button.clicked.connect(self._check_password)
         layout.addWidget(self.sign_in_button)
         self.username_entry.returnPressed.connect(self.password_entry.setFocus)

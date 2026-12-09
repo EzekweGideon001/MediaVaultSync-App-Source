@@ -12,8 +12,9 @@ py -m pip install -r requirements.txt
 py mediaVaultSync.py
 ```
 
-The interface uses PySide6 with a Material theme. File watching and Telegram
-uploads use Watchdog and Requests.
+The interface uses PySide6 with a Material theme. File watching uses Watchdog;
+Telegram uploads use Requests with a streaming multipart encoder to support
+large files without loading the complete upload into memory.
 
 The interface uses a rounded Material You-inspired style with this palette:
 `#03045E`, `#0077B6`, `#00B4D8`, `#90E0EF`, and `#CAF0F8`. The Dark mode

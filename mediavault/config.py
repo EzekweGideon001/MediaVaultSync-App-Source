@@ -1,4 +1,5 @@
 import configparser
+import copy
 import logging
 import os
 import sys
@@ -23,6 +24,15 @@ DEFAULT_PASSWORD = "00000000"
 logger = logging.getLogger("mediavault")
 logger.setLevel(logging.INFO)
 logger.propagate = False
+logger.addHandler(logging.NullHandler())
+
+
+class ActivityQueueHandler(QueueHandler):
+    def prepare(self, record):
+        record = copy.copy(record)
+        record.exc_info = None
+        record.exc_text = None
+        return super().prepare(record)
 
 
 def icon_path(filename):
@@ -82,7 +92,7 @@ def configure_logging(log_queue):
     if not any(
         isinstance(handler, QueueHandler) for handler in logger.handlers
     ):
-        queue_handler = QueueHandler(log_queue)
+        queue_handler = ActivityQueueHandler(log_queue)
         queue_handler.setFormatter(
             logging.Formatter("%(asctime)s  %(levelname)s  %(message)s", "%H:%M:%S")
         )

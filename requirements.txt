@@ -2,4 +2,5 @@ PySide6>=6.7,<7
 PyInstaller>=6.10,<7
 qt-material>=2.14,<3
 requests>=2.32,<3
+requests-toolbelt>=1.0,<2
 watchdog>=4,<7

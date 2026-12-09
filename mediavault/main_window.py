@@ -5,7 +5,14 @@ import sys
 import threading
 
 from PySide6.QtCore import QTimer, QUrl, Qt
-from PySide6.QtGui import QDesktopServices, QFont, QIcon
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,16 +45,19 @@ from .sync import MediaSyncService, test_ssl_connection
 def _apply_palette(application, dark_mode):
     if dark_mode:
         colors = {
-            "background": "#03045e",
-            "surface": "#10186f",
-            "surface_alt": "#172878",
-            "foreground": "#caf0f8",
-            "muted": "#90e0ef",
-            "primary": "#00b4d8",
-            "primary_hover": "#35c6e2",
-            "on_primary": "#03045e",
-            "border": "#31558b",
-            "selection": "#0077b6",
+            "background": "#111821",
+            "surface": "#1a2633",
+            "surface_alt": "#233241",
+            "foreground": "#e8edf2",
+            "muted": "#a6b3c2",
+            "primary": "#6bc4d1",
+            "primary_hover": "#82d0db",
+            "on_primary": "#10212a",
+            "border": "#394a5b",
+            "selection": "#34566a",
+            "warning": "#ffd166",
+            "success": "#52d39b",
+            "error": "#ff777a",
         }
     else:
         colors = {
@@ -61,6 +71,9 @@ def _apply_palette(application, dark_mode):
             "on_primary": "#ffffff",
             "border": "#b7dfe9",
             "selection": "#90e0ef",
+            "warning": "#885900",
+            "success": "#18794e",
+            "error": "#b42318",
         }
 
     application.setStyleSheet(
@@ -83,6 +96,13 @@ def _apply_palette(application, dark_mode):
         }}
         QLabel#mutedLabel {{
             color: {colors["muted"]};
+        }}
+        QLabel#warningLabel {{
+            background-color: {colors["surface_alt"]};
+            color: {colors["warning"]};
+            border: 1px solid {colors["border"]};
+            border-radius: 10px;
+            padding: 8px 10px;
         }}
         QLabel#statusLabel {{
             background-color: {colors["surface_alt"]};
@@ -202,6 +222,7 @@ class App(QMainWindow):
         self.config_data = config
         self.log_queue = log_queue
         self.event_queue = queue.Queue()
+        self.activity_records = []
         self.stop_event = threading.Event()
         self.monitor_thread = None
         self.username = ""
@@ -344,6 +365,7 @@ class App(QMainWindow):
         _apply_palette(self.qt_application, enabled)
         self._update_icons(enabled)
         self.config_data["SETTINGS"]["appearance"] = "dark" if enabled else "light"
+        self._render_activity_log()
         try:
             save_config(self.config_data)
         except OSError as error:
@@ -394,7 +416,9 @@ class App(QMainWindow):
                 break
             if not isinstance(record, logging.LogRecord):
                 continue
-            self.log_text.appendPlainText(record.getMessage())
+            message = record.getMessage()
+            self.activity_records.append((record.levelno, message))
+            self._insert_activity_record(record.levelno, message)
         while True:
             try:
                 event = self.event_queue.get_nowait()
@@ -402,6 +426,51 @@ class App(QMainWindow):
                 break
             if event == "stopped":
                 self._set_monitoring_state(False)
+
+    def _render_activity_log(self):
+        self.log_text.clear()
+        for levelno, message in self.activity_records:
+            self._insert_activity_record(levelno, message)
+
+    def _insert_activity_record(self, levelno, message):
+        lowered_message = message.lower()
+        if levelno >= logging.ERROR:
+            color = self._palette_color("error")
+        elif levelno >= logging.WARNING:
+            color = self._palette_color("warning")
+        elif any(
+            phrase in lowered_message
+            for phrase in ("uploaded:", "responded with http", "signed in as")
+        ):
+            color = self._palette_color("success")
+        else:
+            color = self._palette_color("foreground")
+        text_format = QTextCharFormat()
+        text_format.setForeground(QColor(color))
+        cursor = self.log_text.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(message + "\n", text_format)
+        self.log_text.setTextCursor(cursor)
+        self.log_text.ensureCursorVisible()
+
+    def _palette_color(self, name):
+        dark_mode = (
+            self.config_data.get("SETTINGS", "appearance", fallback="light").lower()
+            == "dark"
+        )
+        if dark_mode:
+            return {
+                "foreground": "#e8edf2",
+                "warning": "#ffd166",
+                "success": "#52d39b",
+                "error": "#ff777a",
+            }[name]
+        return {
+            "foreground": "#03045e",
+            "warning": "#885900",
+            "success": "#18794e",
+            "error": "#b42318",
+        }[name]
 
     def _start_monitoring(self):
         self.config_data = load_config()
@@ -460,6 +529,7 @@ class App(QMainWindow):
             self.stop_event.set()
 
     def _clear_log(self):
+        self.activity_records.clear()
         self.log_text.clear()
 
     def _open_sent_log(self):

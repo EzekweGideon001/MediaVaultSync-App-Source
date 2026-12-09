@@ -1,14 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
-import http.client
-import json
 import mimetypes
 import os
 import queue
 import threading
-import urllib.parse
-import uuid
+import time
 
 import requests
+from requests_toolbelt.multipart.encoder import MultipartEncoder
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
@@ -27,6 +26,21 @@ DOCUMENT_EXTENSIONS = {
     ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".txt",
     ".rtf", ".epub", ".csv", ".ewsx",
 }
+
+UPLOAD_TIMEOUT = (15, 600)
+UPLOAD_MAX_ATTEMPTS = 3
+UPLOAD_RETRY_DELAY = 2
+MAX_RETRY_AFTER = 60 * 60
+CONNECTION_CHECK_TIMEOUT = (10, 30)
+CONNECTION_CHECK_MAX_ATTEMPTS = 3
+CONNECTION_CHECK_RETRY_DELAY = 5
+MAX_UPLOAD_WORKERS = 3
+
+_LOG_LOCK = threading.Lock()
+_SENT_FILES_LOCK = threading.Lock()
+_SENT_FILES_CACHE = None
+_SENT_FILES_LOG_PATH = None
+_HTTP_SESSION = requests.Session()
 
 
 def classify_file(file_path):
@@ -49,8 +63,8 @@ def classify_file(file_path):
     return "FILE"
 
 
-def is_file_sent(file_path, log_file=LOG_FILE):
-    filename = os.path.basename(file_path)
+def _load_sent_files(log_file):
+    sent = set()
     try:
         with open(log_file, "r", encoding="utf-8") as sent_log:
             for line in sent_log:
@@ -59,11 +73,33 @@ def is_file_sent(file_path, log_file=LOG_FILE):
                     continue
                 if " at " in entry:
                     logged_name = entry.split(": ", 1)[-1].rsplit(" at ", 1)[0]
-                    if logged_name == filename:
-                        return True
+                    if logged_name:
+                        sent.add(logged_name)
     except FileNotFoundError:
-        return False
-    return False
+        pass
+    return sent
+
+
+def _get_sent_files_cache(log_file):
+    global _SENT_FILES_CACHE, _SENT_FILES_LOG_PATH
+    with _SENT_FILES_LOCK:
+        if _SENT_FILES_CACHE is None or _SENT_FILES_LOG_PATH != log_file:
+            _SENT_FILES_CACHE = _load_sent_files(log_file)
+            _SENT_FILES_LOG_PATH = log_file
+        return _SENT_FILES_CACHE
+
+
+def _mark_file_sent(filename, log_file):
+    cache = _get_sent_files_cache(log_file)
+    with _SENT_FILES_LOCK:
+        cache.add(filename)
+
+
+def is_file_sent(file_path, log_file=LOG_FILE):
+    filename = os.path.basename(file_path)
+    cache = _get_sent_files_cache(log_file)
+    with _SENT_FILES_LOCK:
+        return filename in cache
 
 
 def log_entry(file_path, username, log_file=LOG_FILE):
@@ -73,32 +109,56 @@ def log_entry(file_path, username, log_file=LOG_FILE):
         f"--- Uploads for {datetime.date.today().strftime('%A, %Y-%m-%d')} "
         f"by {username} ---"
     )
-    try:
-        file_size = os.path.getsize(log_file) if os.path.exists(log_file) else 0
-        header_exists = False
-        if file_size:
-            with open(log_file, "rb") as sent_log:
-                sent_log.seek(max(0, file_size - 4096))
-                header_exists = today_header in sent_log.read().decode(
-                    "utf-8", errors="replace"
+    with _LOG_LOCK:
+        try:
+            file_size = os.path.getsize(log_file) if os.path.exists(log_file) else 0
+            header_exists = False
+            if file_size:
+                with open(log_file, "rb") as sent_log:
+                    sent_log.seek(max(0, file_size - 4096))
+                    header_exists = today_header in sent_log.read().decode(
+                        "utf-8", errors="replace"
+                    )
+            with open(log_file, "a", encoding="utf-8") as sent_log:
+                if not header_exists:
+                    sent_log.write(("\n\n" if file_size else "") + today_header + "\n")
+                sent_log.write(
+                    f"{classify_file(file_path)}: {filename} at {timestamp}\n"
                 )
-        with open(log_file, "a", encoding="utf-8") as sent_log:
-            if not header_exists:
-                sent_log.write(("\n\n" if file_size else "") + today_header + "\n")
-            sent_log.write(
-                f"{classify_file(file_path)}: {filename} at {timestamp}\n"
-            )
-    except OSError:
-        logger.exception("Could not write to the sent-file log.")
+            _mark_file_sent(filename, log_file)
+        except OSError:
+            logger.exception("Could not write to the sent-file log.")
 
 
 def test_ssl_connection():
     logger.info("Checking the Telegram API connection...")
-    try:
-        response = requests.head("https://api.telegram.org/", timeout=10)
-        logger.info("Telegram API connection responded with HTTP %s.", response.status_code)
-    except requests.RequestException:
-        logger.exception("Telegram API connection check failed.")
+    for attempt in range(1, CONNECTION_CHECK_MAX_ATTEMPTS + 1):
+        try:
+            response = _HTTP_SESSION.head(
+                "https://api.telegram.org/", timeout=CONNECTION_CHECK_TIMEOUT
+            )
+        except requests.RequestException:
+            if attempt == CONNECTION_CHECK_MAX_ATTEMPTS:
+                logger.exception(
+                    "Telegram API connection check failed after %d attempts.",
+                    attempt,
+                )
+                return
+            delay = CONNECTION_CHECK_RETRY_DELAY * attempt
+            logger.warning(
+                "Telegram API connection check failed; retrying in %d seconds "
+                "(attempt %d of %d).",
+                delay,
+                attempt + 1,
+                CONNECTION_CHECK_MAX_ATTEMPTS,
+            )
+            time.sleep(delay)
+        else:
+            logger.info(
+                "Telegram API connection responded with HTTP %s.",
+                response.status_code,
+            )
+            return
 
 
 def send_file_to_telegram(file_path, channel_id, username, config):
@@ -108,6 +168,9 @@ def send_file_to_telegram(file_path, channel_id, username, config):
         logger.exception("Could not access file: %s", file_path)
         return False
     filename = os.path.basename(file_path)
+    if is_file_sent(file_path):
+        logger.info("Skipping previously uploaded file: %s", filename)
+        return True
     if file_size > MAX_FILE_SIZE:
         logger.warning("Skipped %s: the file exceeds the 1 GB upload limit.", filename)
         return False
@@ -129,49 +192,57 @@ def send_file_to_telegram(file_path, channel_id, username, config):
     else:
         endpoint, file_field = "sendDocument", "document"
 
+    url = f"https://api.telegram.org/bot{token}/{endpoint}"
     content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    boundary = f"----MediaVaultSync{uuid.uuid4().hex}"
-    field_prefix = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="chat_id"\r\n\r\n'
-        f"{channel_id}\r\n"
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="{file_field}"; '
-        f'filename="{filename}"\r\n'
-        f"Content-Type: {content_type}\r\n\r\n"
-    ).encode("utf-8")
-    closing = f"\r\n--{boundary}--\r\n".encode("utf-8")
-    content_length = len(field_prefix) + file_size + len(closing)
-    parsed_url = urllib.parse.urlparse(f"/bot{token}/{endpoint}")
-    try:
-        with open(file_path, "rb") as upload_file:
-            connection = http.client.HTTPSConnection(
-                "api.telegram.org", timeout=600
+    for attempt in range(1, UPLOAD_MAX_ATTEMPTS + 1):
+        try:
+            with open(file_path, "rb") as upload_file:
+                encoder = MultipartEncoder(
+                    fields={
+                        "chat_id": channel_id,
+                        file_field: (filename, upload_file, content_type),
+                    }
+                )
+                response = _HTTP_SESSION.post(
+                    url,
+                    data=encoder,
+                    headers={"Content-Type": encoder.content_type},
+                    timeout=UPLOAD_TIMEOUT,
+                )
+        except requests.ConnectTimeout:
+            if attempt == UPLOAD_MAX_ATTEMPTS:
+                logger.exception(
+                    "Could not connect to Telegram to upload %s after %d attempts.",
+                    filename,
+                    attempt,
+                )
+                return False
+            delay = UPLOAD_RETRY_DELAY * (2 ** (attempt - 1))
+            logger.warning(
+                "Could not connect to Telegram for %s; retrying in %d second(s) "
+                "(attempt %d of %d).",
+                filename,
+                delay,
+                attempt + 1,
+                UPLOAD_MAX_ATTEMPTS,
             )
-            connection.putrequest("POST", parsed_url.path)
-            connection.putheader("Host", "api.telegram.org")
-            connection.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
-            connection.putheader("Content-Length", str(content_length))
-            connection.endheaders()
-            connection.send(field_prefix)
-            while True:
-                chunk = upload_file.read(1024 * 1024)
-                if not chunk:
-                    break
-                connection.send(chunk)
-            connection.send(closing)
-            response = connection.getresponse()
-            response_body = response.read()
-            connection.close()
+            time.sleep(delay)
+            continue
+        except (OSError, requests.RequestException):
+            logger.exception(
+                "Upload failed for %s; the result may be unknown, so it was not retried.",
+                filename,
+            )
+            return False
 
         try:
-            result = json.loads(response_body.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            result = response.json()
+        except ValueError:
             result = {}
         if not isinstance(result, dict):
             result = {}
 
-        if 200 <= response.status < 300 and result.get("ok") is True:
+        if 200 <= response.status_code < 300 and result.get("ok") is True:
             logger.info("Uploaded: %s", filename)
             log_entry(file_path, username)
             return True
@@ -179,9 +250,33 @@ def send_file_to_telegram(file_path, channel_id, username, config):
         message = result.get("description") or getattr(
             response, "reason", "Unknown Telegram API error"
         )
+        if response.status_code == 429 and attempt < UPLOAD_MAX_ATTEMPTS:
+            parameters = result.get("parameters", {})
+            if not isinstance(parameters, dict):
+                parameters = {}
+            retry_after = parameters.get("retry_after")
+            if retry_after is None:
+                retry_after = response.headers.get("Retry-After")
+            try:
+                delay = min(
+                    max(0, int(retry_after)),
+                    MAX_RETRY_AFTER,
+                )
+            except (TypeError, ValueError):
+                delay = UPLOAD_RETRY_DELAY * (2 ** (attempt - 1))
+            logger.warning(
+                "Telegram rate-limited %s; retrying in %s second(s) "
+                "(attempt %d of %d).",
+                filename,
+                delay,
+                attempt + 1,
+                UPLOAD_MAX_ATTEMPTS,
+            )
+            time.sleep(delay)
+            continue
+
         logger.error("Telegram rejected %s: %s", filename, message)
-    except (http.client.HTTPException, OSError):
-        logger.exception("Upload failed for %s.", filename)
+        return False
     return False
 
 
@@ -219,9 +314,17 @@ class FileHandler(FileSystemEventHandler):
 
 
 class MediaSyncService:
-    def __init__(self, config, stable_interval=0.5):
+    def __init__(
+        self,
+        config,
+        stable_interval=1.0,
+        stable_checks=5,
+        max_workers=MAX_UPLOAD_WORKERS,
+    ):
         self.config = config
         self.stable_interval = stable_interval
+        self.stable_checks = stable_checks
+        self.max_workers = max_workers
 
     def _configured_folders(self):
         main_path, _, _, folder_channel_map, _ = get_current_settings(self.config)
@@ -276,7 +379,7 @@ class MediaSyncService:
                 return False
             if current_state == previous_state:
                 unchanged_checks += 1
-                if unchanged_checks >= 2:
+                if unchanged_checks >= self.stable_checks:
                     return True
             else:
                 previous_state = current_state
@@ -289,7 +392,8 @@ class MediaSyncService:
         if channel_id is None or stop_event.is_set() or is_file_sent(path):
             return
         if self._wait_until_stable(path, stop_event):
-            send_file_to_telegram(path, channel_id, username, self.config)
+            if not stop_event.is_set() and not is_file_sent(path):
+                send_file_to_telegram(path, channel_id, username, self.config)
 
     def run(self, username, stop_event):
         main_path, folders = self._configured_folders()
@@ -304,12 +408,28 @@ class MediaSyncService:
             logger.error("Monitoring cannot start: add at least one existing folder mapping.")
             return
 
+        _get_sent_files_cache(LOG_FILE)
         file_queue = queue.Queue()
         event_handler = FileHandler(file_queue)
         observer = Observer()
         for folder_path, _ in folders:
             observer.schedule(event_handler, folder_path, recursive=True)
         observer.start()
+
+        active_futures = {}
+        active_paths = set()
+        executor = ThreadPoolExecutor(max_workers=self.max_workers)
+
+        def schedule_upload(path, channel_id):
+            normalized_path = os.path.normcase(os.path.abspath(path))
+            if normalized_path in active_paths:
+                return False
+            active_paths.add(normalized_path)
+            future = executor.submit(
+                self._send_if_pending, path, channel_id, username, stop_event
+            )
+            active_futures[future] = (path, normalized_path)
+            return True
 
         try:
             logger.info("Scanning mapped folders for existing files...")
@@ -318,23 +438,42 @@ class MediaSyncService:
                 if stop_event.is_set():
                     logger.info("Initial scan stopped.")
                     return
-                self._send_if_pending(path, channel_id, username, stop_event)
+                if channel_id is not None and not is_file_sent(path):
+                    schedule_upload(path, channel_id)
 
             logger.info("Monitoring %d mapped folder(s).", len(folders))
             while not stop_event.is_set():
+                done_futures = [future for future in active_futures if future.done()]
+                for future in done_futures:
+                    path, normalized_path = active_futures.pop(future)
+                    active_paths.discard(normalized_path)
+                    event_handler.complete(path)
+                    future.result()
+
                 try:
-                    path = file_queue.get(timeout=0.5)
+                    path = file_queue.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 try:
+                    normalized_path = os.path.normcase(os.path.abspath(path))
+                    if normalized_path in active_paths:
+                        continue
                     channel_id = self._channel_for_path(path, folders)
                     if channel_id is not None and not is_file_sent(path):
                         logger.info("New file detected: %s", os.path.basename(path))
-                        self._send_if_pending(path, channel_id, username, stop_event)
+                        schedule_upload(path, channel_id)
+                    else:
+                        event_handler.complete(path)
                 finally:
-                    event_handler.complete(path)
                     file_queue.task_done()
+
+            for future in as_completed(list(active_futures)):
+                path, normalized_path = active_futures[future]
+                active_paths.discard(normalized_path)
+                event_handler.complete(path)
+                future.result()
         finally:
+            executor.shutdown(wait=False, cancel_futures=True)
             observer.stop()
             observer.join(timeout=5)
             logger.info("Monitoring stopped.")
