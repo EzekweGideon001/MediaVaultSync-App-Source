@@ -4,7 +4,6 @@ import json
 import mimetypes
 import os
 import queue
-import ssl
 import threading
 import urllib.parse
 import uuid
@@ -26,7 +25,7 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".aac", ".flac"}
 DOCUMENT_EXTENSIONS = {
     ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".txt",
-    ".rtf", ".epub", ".ewsx",
+    ".rtf", ".epub", ".csv", ".ewsx",
 }
 
 
@@ -121,8 +120,12 @@ def send_file_to_telegram(file_path, channel_id, username, config):
     extension = os.path.splitext(filename)[1].lower()
     if extension in {".jpg", ".jpeg", ".png", ".webp"}:
         endpoint, file_field = "sendPhoto", "photo"
+    elif extension == ".gif":
+        endpoint, file_field = "sendAnimation", "animation"
     elif extension in {".mp4", ".mov", ".mkv"}:
         endpoint, file_field = "sendVideo", "video"
+    elif extension in {".mp3", ".wav", ".aac", ".flac"}:
+        endpoint, file_field = "sendAudio", "audio"
     else:
         endpoint, file_field = "sendDocument", "document"
 
@@ -165,13 +168,17 @@ def send_file_to_telegram(file_path, channel_id, username, config):
             result = json.loads(response_body.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             result = {}
+        if not isinstance(result, dict):
+            result = {}
 
         if 200 <= response.status < 300 and result.get("ok") is True:
             logger.info("Uploaded: %s", filename)
             log_entry(file_path, username)
             return True
 
-        message = result.get("description") or response.reason
+        message = result.get("description") or getattr(
+            response, "reason", "Unknown Telegram API error"
+        )
         logger.error("Telegram rejected %s: %s", filename, message)
     except (http.client.HTTPException, OSError):
         logger.exception("Upload failed for %s.", filename)

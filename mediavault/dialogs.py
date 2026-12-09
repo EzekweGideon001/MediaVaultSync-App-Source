@@ -21,7 +21,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import DEFAULT_PASSWORD, LICENSE_FILE, icon_path, logger, save_config
+from .config import (
+    DEFAULT_BOT_TOKEN,
+    DEFAULT_PASSWORD,
+    LICENSE_FILE,
+    icon_path,
+    logger,
+    save_config,
+)
 
 
 class EULADialog(QDialog):
@@ -371,6 +378,10 @@ class SettingsDialog(QDialog):
                 continue
             if not folder or not channel:
                 raise ValueError("Each mapping needs both a subfolder and channel ID.")
+            if "YOUR_CHANNEL_ID" in channel.upper():
+                raise ValueError(
+                    f"The channel ID for '{folder}' is still a placeholder."
+                )
             if folder in mappings:
                 raise ValueError(f"The folder '{folder}' is mapped more than once.")
             mappings[folder] = channel
@@ -383,7 +394,14 @@ class SettingsDialog(QDialog):
         if not main_path:
             QMessageBox.warning(self, "Settings", "Main backup folder cannot be empty.")
             return
-        if not token or token == "YOUR_BOT_TOKEN_HERE":
+        if not os.path.isdir(main_path):
+            QMessageBox.warning(
+                self,
+                "Settings",
+                "Choose an existing main backup folder.",
+            )
+            return
+        if not token or token == DEFAULT_BOT_TOKEN:
             QMessageBox.warning(self, "Settings", "Enter a valid Telegram bot token.")
             return
         if not password:

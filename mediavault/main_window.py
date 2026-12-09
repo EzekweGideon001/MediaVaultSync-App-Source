@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from qt_material import apply_stylesheet
 
 from .config import (
+    DEFAULT_BOT_TOKEN,
     LOG_FILE,
     configure_logging,
     get_current_settings,
@@ -204,6 +205,7 @@ class App(QMainWindow):
         self.stop_event = threading.Event()
         self.monitor_thread = None
         self.username = ""
+        self._closing_from_setup = False
 
         self.setWindowTitle("Media Vault Sync")
         self.setWindowIcon(QIcon(icon_path("main-icon.ico")))
@@ -363,17 +365,21 @@ class App(QMainWindow):
                     "License document unavailable",
                     f"Could not read LICENSE.md:\n{error}",
                 )
-                self.close()
+                self._close_from_setup()
                 return
             if eula_dialog.exec() != EULADialog.DialogCode.Accepted:
-                self.close()
+                self._close_from_setup()
                 return
 
         login_dialog = LoginDialog(self.config_data, self)
         if login_dialog.exec() != LoginDialog.DialogCode.Accepted:
-            self.close()
+            self._close_from_setup()
             return
         self._on_login_success(login_dialog.username)
+
+    def _close_from_setup(self):
+        self._closing_from_setup = True
+        self.close()
 
     def _on_login_success(self, username):
         self.username = username
@@ -400,7 +406,7 @@ class App(QMainWindow):
     def _start_monitoring(self):
         self.config_data = load_config()
         main_path, token, _, folder_map, _ = get_current_settings(self.config_data)
-        if not token or token == "YOUR_BOT_TOKEN_HERE":
+        if not token or token == DEFAULT_BOT_TOKEN:
             QMessageBox.warning(
                 self, "Configuration required",
                 "Add a Telegram bot token in Settings before starting.",
@@ -492,6 +498,10 @@ class App(QMainWindow):
         )
 
     def closeEvent(self, event):
+        if self._closing_from_setup:
+            self.stop_event.set()
+            event.accept()
+            return
         answer = QMessageBox.question(
             self,
             "Quit Media Vault Sync",

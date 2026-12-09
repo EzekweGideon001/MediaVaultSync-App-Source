@@ -55,6 +55,22 @@ class SyncTests(unittest.TestCase):
             self.assertTrue(sync.is_file_sent("C:/backup/first.jpg", log_path))
             self.assertFalse(sync.is_file_sent("C:/backup/first.jpg.copy", log_path))
 
+    def test_classifies_additional_media_and_document_extensions(self):
+        self.assertEqual(sync.classify_file("clip.gif"), "IMAGE")
+        self.assertEqual(sync.classify_file("track.FLAC"), "SONG")
+        self.assertEqual(sync.classify_file("sheet.csv"), "DOCUMENT")
+
+    def test_upload_rejects_missing_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = os.path.join(directory, "sample.txt")
+            with open(file_path, "wb") as upload_file:
+                upload_file.write(b"sample payload")
+            config = configparser.ConfigParser()
+            config["SETTINGS"] = {"bot_token": "YOUR_BOT_TOKEN_HERE"}
+            self.assertFalse(
+                sync.send_file_to_telegram(file_path, "-100123", "Alex", config)
+            )
+
     def test_upload_uses_standard_library_multipart_request(self):
         with tempfile.TemporaryDirectory() as directory:
             file_path = os.path.join(directory, "sample.txt")
